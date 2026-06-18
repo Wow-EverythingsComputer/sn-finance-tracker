@@ -1,0 +1,10 @@
+{
+  "identifier": "com.github.wow-everythingscomputer.sn-finance-tracker",
+  "name": "Finance Tracker",
+  "description": "A spreadsheet-style finance tracker that auto-fills the date on each new entry.",
+  "content_type": "SN|Component",
+  "area": "editor-editor",
+  "version": "1.0.0",
+  "url": "https://wow-everythingscomputer.github.io/sn-finance-tracker/index.html",
+  "latest_url": "https://wow-everythingscomputer.github.io/sn-finance-tracker/ext.json"
+}

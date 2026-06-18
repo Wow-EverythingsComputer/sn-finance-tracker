@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Finance Tracker</title>
+
+<!-- Standard Notes theme variables (matches the app's light/dark theme). -->
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/sn-extension-api/dist/sn.min.css" />
+
+<style>
+  :root {
+    /* Fall back to sensible values when the SN theme isn't present
+       (e.g. when you open this file directly in a browser to preview). */
+    --bg: var(--sn-stylekit-background-color, #ffffff);
+    --fg: var(--sn-stylekit-foreground-color, #19191c);
+    --border: var(--sn-stylekit-border-color, #dcdce0);
+    --muted: var(--sn-stylekit-passive-color-1, #84848a);
+    --accent: var(--sn-stylekit-info-color, #086dd6);
+    --accent-fg: var(--sn-stylekit-info-contrast-color, #ffffff);
+    --hover: var(--sn-stylekit-contrast-background-color, #f4f4f6);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    background: var(--bg); color: var(--fg);
+    font: 14px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    padding: 12px;
+  }
+  .toolbar { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
+  button.add {
+    background: var(--accent); color: var(--accent-fg); border: 0;
+    padding: 7px 14px; border-radius: 6px; font-weight: 600; cursor: pointer;
+  }
+  button.add:hover { filter: brightness(1.05); }
+  button.add:disabled { opacity: .5; cursor: default; }
+  .total { margin-left: auto; font-weight: 600; }
+  .tablewrap { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { border: 1px solid var(--border); text-align: left; }
+  th { padding: 6px 8px; font-size: 12px; color: var(--muted); font-weight: 600; background: var(--hover); white-space: nowrap; }
+  td { padding: 0; }
+  td input {
+    width: 100%; min-width: 90px; border: 0; background: transparent; color: inherit;
+    padding: 6px 8px; font: inherit; outline: none;
+  }
+  td input:focus { background: var(--hover); box-shadow: inset 0 0 0 2px var(--accent); }
+  td.amount input { text-align: right; font-variant-numeric: tabular-nums; }
+  td.del { width: 32px; text-align: center; }
+  button.del {
+    border: 0; background: transparent; color: var(--muted); cursor: pointer;
+    font-size: 16px; line-height: 1; padding: 4px 6px; border-radius: 4px;
+  }
+  button.del:hover { color: #e5484d; background: var(--hover); }
+  .empty { color: var(--muted); padding: 16px 4px; }
+</style>
+</head>
+<body>
+  <div class="toolbar">
+    <button class="add" id="addBtn">+ Add entry</button>
+    <span class="total" id="total"></span>
+  </div>
+  <div class="tablewrap">
+    <table>
+      <thead><tr id="headRow"></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </div>
+  <div class="empty" id="empty" hidden>No entries yet &mdash; click &ldquo;+ Add entry&rdquo;.</div>
+  <span id="datalists" hidden></span><!-- auto-suggest lists live here -->
+
+<script type="module">
+  /* ============================================================
+     CONFIG  — change these to reshape the tracker.
+     ============================================================ */
+  const CONFIG = {
+    columns: ["Date", "Description", "Amount", "Category", "Notes"],
+    dateColumn: "Date",            // this column auto-fills with today's date on a new entry
+    amountColumn: "Amount",        // this column is summed for the running total
+    currency: "£",                 // shown before amounts; set to "" to turn off
+    suggestColumns: ["Category"],  // these columns auto-suggest values you've used before
+  };
+
+  /* ---------- small helpers ---------- */
+  const $ = (sel) => document.querySelector(sel);
+  const addBtn = $("#addBtn");
+  const todayISO = () => {
+    const d = new Date();                       // the user's local date
+    const p = (n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  };
+  const delay = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  /* ---------- DOM is the single source of truth ----------
+     We build the table from saved data on load, and read it back
+     out of the table whenever we save. */
+
+  function readRowsFromDOM() {
+    const rows = [];
+    for (const tr of document.querySelectorAll("#rows tr")) {
+      const row = {};
+      for (const col of CONFIG.columns) {
+        row[col] = tr.querySelector(`input[data-col="${CSS.escape(col)}"]`)?.value ?? "";
+      }
+      rows.push(row);
+    }
+    return rows;
+  }
+
+  function makeCell(col, value) {
+    const td = document.createElement("td");
+    const input = document.createElement("input");
+    input.dataset.col = col;
+    input.value = value ?? "";
+    if (col === CONFIG.dateColumn) input.type = "date";          // native date picker, stores YYYY-MM-DD
+    if (col === CONFIG.amountColumn) { td.className = "amount"; input.inputMode = "decimal"; }
+    if (CONFIG.suggestColumns.includes(col)) input.setAttribute("list", `list-${col}`);
+    input.addEventListener("input", onEdit);
+    td.appendChild(input);
+    return td;
+  }
+
+  function makeRow(rowData) {
+    const tr = document.createElement("tr");
+    for (const col of CONFIG.columns) tr.appendChild(makeCell(col, rowData[col]));
+    const del = document.createElement("td");
+    del.className = "del";
+    const btn = document.createElement("button");
+    btn.className = "del"; btn.title = "Delete entry"; btn.textContent = "×";
+    btn.addEventListener("click", () => { tr.remove(); afterChange(); });
+    del.appendChild(btn);
+    tr.appendChild(del);
+    return tr;
+  }
+
+  function renderHead() {
+    const head = $("#headRow");
+    head.innerHTML = "";
+    for (const col of CONFIG.columns) {
+      const th = document.createElement("th");
+      th.textContent = col;
+      head.appendChild(th);
+    }
+    head.appendChild(document.createElement("th"));            // header cell above the delete buttons
+  }
+
+  function renderRows(rows) {
+    const tbody = $("#rows");
+    tbody.innerHTML = "";
+    for (const r of rows) tbody.appendChild(makeRow(r));
+    refreshUI();
+  }
+
+  function refreshUI() {
+    // running total
+    let total = 0;
+    for (const tr of document.querySelectorAll("#rows tr")) {
+      const v = parseFloat(tr.querySelector(`input[data-col="${CSS.escape(CONFIG.amountColumn)}"]`)?.value);
+      if (!isNaN(v)) total += v;
+    }
+    $("#total").textContent = `Total: ${CONFIG.currency}${total.toFixed(2)}`;
+    // empty-state hint
+    $("#empty").hidden = document.querySelector("#rows tr") != null;
+    // rebuild auto-suggest lists from values already in the table
+    const box = $("#datalists");
+    box.innerHTML = "";
+    for (const col of CONFIG.suggestColumns) {
+      const values = new Set();
+      for (const tr of document.querySelectorAll("#rows tr")) {
+        const v = tr.querySelector(`input[data-col="${CSS.escape(col)}"]`)?.value?.trim();
+        if (v) values.add(v);
+      }
+      const dl = document.createElement("datalist");
+      dl.id = `list-${col}`;
+      for (const v of values) { const o = document.createElement("option"); o.value = v; dl.appendChild(o); }
+      box.appendChild(dl);
+    }
+  }
+
+  /* ---------- saving ---------- */
+  let backend = { save() {} };   // replaced once we know where to save (Standard Notes or local preview)
+  let lastSaved = null;          // remember our last write so we can ignore its echo
+
+  function serialize() {
+    return JSON.stringify({ v: 1, columns: CONFIG.columns, rows: readRowsFromDOM() });
+  }
+
+  function save() {
+    const text = serialize();
+    lastSaved = text;
+    const rows = readRowsFromDOM();
+    const total = rows.reduce((s, r) => {
+      const v = parseFloat(r[CONFIG.amountColumn]); return isNaN(v) ? s : s + v;
+    }, 0);
+    const n = rows.length;
+    const preview = `${n} ${n === 1 ? "entry" : "entries"} · ${CONFIG.currency}${total.toFixed(2)}`;
+    backend.save(text, preview);
+  }
+
+  function onEdit() { refreshUI(); save(); }
+  function afterChange() { refreshUI(); save(); }
+
+  function loadFromText(text) {
+    let rows = [];
+    if (text && text.trim()) {
+      try {
+        const data = JSON.parse(text);
+        if (Array.isArray(data)) rows = data;               // tolerate a bare array
+        else if (Array.isArray(data.rows)) rows = data.rows;
+      } catch (e) { /* note isn't our JSON yet — start with a blank table */ }
+    }
+    renderRows(rows);
+  }
+
+  /* ---------- the headline feature: add a row with today's date ---------- */
+  addBtn.addEventListener("click", () => {
+    const row = {};
+    for (const col of CONFIG.columns) row[col] = "";
+    row[CONFIG.dateColumn] = todayISO();                     // auto-fill today; fully editable afterwards
+    const tr = makeRow(row);
+    $("#rows").appendChild(tr);
+    refreshUI();
+    save();
+    // jump to the first non-date field so you can start typing immediately
+    const firstEditable = CONFIG.columns.find((c) => c !== CONFIG.dateColumn) ?? CONFIG.dateColumn;
+    tr.querySelector(`input[data-col="${CSS.escape(firstEditable)}"]`)?.focus();
+  });
+
+  /* ---------- where data is saved ---------- */
+  function snBackend(snApi) {
+    // Real Standard Notes: writes are encrypted & synced like any note.
+    return { save(text, preview) { snApi.text = text; snApi.preview = preview; } };
+  }
+  function mockBackend() {
+    // Used only when you open this file outside Standard Notes, so you can preview it.
+    const KEY = "sn-finance-tracker-preview";
+    return {
+      save(text) { try { localStorage.setItem(KEY, text); } catch {} },
+      initialText() { try { return localStorage.getItem(KEY) || ""; } catch { return ""; } },
+    };
+  }
+
+  async function init() {
+    renderHead();
+    addBtn.disabled = true;          // don't allow edits until we know where to save
+    let connected = false;
+
+    try {
+      const mod = await import("https://esm.sh/sn-extension-api");
+      const snApi = mod.default;
+      snApi.initialize({ debounceSave: 300 });
+      snApi.subscribe(() => {
+        if (!connected) {            // first contact from Standard Notes
+          connected = true;
+          backend = snBackend(snApi);
+          loadFromText(snApi.text);
+          lastSaved = serialize();
+          addBtn.disabled = false;
+          return;
+        }
+        const incoming = snApi.text; // a later change (e.g. synced from another device)
+        if (incoming === lastSaved) return;   // ignore the echo of our own save
+        loadFromText(incoming);
+        lastSaved = serialize();
+      });
+    } catch (e) {
+      /* esm.sh unreachable (offline, or opened as a local file) — fall through to preview mode */
+    }
+
+    // If Standard Notes hasn't greeted us shortly, assume we're previewing standalone.
+    await delay(2000);
+    if (!connected) {
+      const mb = mockBackend();
+      backend = mb;
+      loadFromText(mb.initialText());
+      lastSaved = serialize();
+      addBtn.disabled = false;
+    }
+  }
+
+  init();
+</script>
+</body>
+</html>
